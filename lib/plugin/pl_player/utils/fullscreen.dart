@@ -50,9 +50,12 @@ Future<void>? landscapeRightMode() {
 }
 
 Future<void>? fullMode() {
-  return _setPreferredOrientations(
-    const [.portraitUp, .portraitDown, .landscapeLeft, .landscapeRight],
-  );
+  // MOD: 四方向全给的组合在 Flutter 里映射为 SCREEN_ORIENTATION_FULL_SENSOR
+  // （方向完全跟随传感器、无视系统自动旋转开关）。部分 ROM 的自由窗口/
+  // 平板小窗会把这种模式下的窗口形状钉死为设备面板比例（横竖两档跟随旋转），
+  // 无法自由调整。改用空列表（SCREEN_ORIENTATION_UNSPECIFIED，方向交还系统
+  // 默认策略）后自由窗口可任意比例；手机端旋转行为变为尊重系统自动旋转开关。
+  return _setPreferredOrientations(const []);
 }
 
 bool _showSystemBar = true;

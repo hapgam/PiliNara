@@ -32,6 +32,7 @@
 
 import 'dart:core' as core$_;
 import 'dart:core' show Object, String;
+import 'dart:ffi' show Float;
 
 import 'package:jni/_internal.dart' as jni$_;
 import 'package:jni/jni.dart' as jni$_;

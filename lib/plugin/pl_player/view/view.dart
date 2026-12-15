@@ -40,6 +40,8 @@ import 'package:PiliPlus/pages/video/post_panel/popup_menu_text.dart';
 import 'package:PiliPlus/pages/video/post_panel/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr_player/hdr_exo_player_controller.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr_player/hdr_exo_player_view.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_control_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
@@ -149,6 +151,10 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   DanmakuMaskClipDriver? _maskDriver;
   final List<StreamSubscription<dynamic>> _maskSubscriptions = [];
   double _devicePixelRatio = 1;
+
+  // MOD: HDR ExoPlayer 引擎（PlatformView 嵌入）
+  HdrExoPlayerController? _hdrController;
+  VoidCallback? _hdrEngineRequestedHandler;
 
   final RxDouble _brightnessValue = 0.0.obs;
   final RxBool _brightnessIndicator = false.obs;
@@ -308,6 +314,22 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     videoController = plPlayerController.videoController!;
     _initDanmakuMask();
 
+    // MOD: HDR ExoPlayer 引擎——检测到 HDR 或手动请求时创建 PlatformView
+    _hdrEngineRequestedHandler = plPlayerController.onHdrEngineRequested =
+        () {
+      // ignore: avoid_print
+      print('[HdrExo] onHdrEngineRequested called');
+      if (!mounted) return;
+      setState(() {
+        _hdrController?.dispose();
+        // viewId 由 PlatformView 实际分配（bindViewId），这里先占位。
+        _hdrController = HdrExoPlayerController();
+        // 先标记引擎激活，让 build 直接走 PlatformView 分支；
+        // attachHdrEngine 在 onCreated 回调中完成 open + 事件同步。
+        plPlayerController.hdrEngineActive.value = true;
+      });
+    };
+
     if (PlatformUtils.isMobile) {
       Future.microtask(() async {
         try {
@@ -402,6 +424,21 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     // Keep playing in the PiP window.
     if (Platform.isIOS && IOSPipHelper.isActive) return;
     if (!plPlayerController.continuePlayInBackground.value) {
+      // MOD: HDR ExoPlayer 引擎后台暂停/恢复
+      if (plPlayerController.hdrEngineActive.value) {
+        if (const <AppLifecycleState>[.paused, .detached].contains(state)) {
+          if (plPlayerController.playerStatus.isPlaying) {
+            _pauseDueToPauseUponEnteringBackgroundMode = true;
+            plPlayerController.pause(notify: false, isInterrupt: true);
+          }
+        } else {
+          if (_pauseDueToPauseUponEnteringBackgroundMode) {
+            _pauseDueToPauseUponEnteringBackgroundMode = false;
+            plPlayerController.play();
+          }
+        }
+        return;
+      }
       if (const <AppLifecycleState>[.paused, .detached].contains(state)) {
         final player = plPlayerController.videoPlayerController;
         if (player != null && player.state.playing) {
@@ -450,6 +487,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     _pendingTouchFullScreenToggle = null;
     _activeTouchPointers.clear();
     removeObserverMobile(this);
+    // MOD: HDR 引擎清理
+    if (plPlayerController.onHdrEngineRequested == _hdrEngineRequestedHandler) {
+      plPlayerController.onHdrEngineRequested = null;
+    }
+    _hdrController?.dispose();
+    _hdrController = null;
     _danmakuListener?.cancel();
     _tapGestureRecognizer.dispose();
     _twoFingerDoubleTapRecognizer?.dispose();
@@ -2561,6 +2604,70 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             ? currentHeight
             : (maxHeight > 0 ? maxHeight : 9.0);
 
+        // MOD: HDR ExoPlayer 引擎激活时——视频渲染走原生 SurfaceView
+        // (PlatformView)，不参与 Flutter 变换栈（FittedBox/Transform 对
+        // PlatformView 无效），由原生 PlayerView 处理 contain/crop。
+        if (plPlayerController.hdrEngineActive.value &&
+            _hdrController != null) {
+          final exo = _hdrController!;
+          return Container(
+            clipBehavior: .none,
+            width: finalWidth,
+            height: finalHeight,
+            color: widget.fill,
+            // HDR：视频渲染走原生 SurfaceView（PlatformView），不参与 Flutter
+            // 变换栈（FittedBox/Transform 对其无效），视频适配由原生
+            // PlayerView.resizeMode 处理。这里复用 SDR 同款手势容器
+            // （MouseInteractiveViewer，minScale=maxScale=1 恒等变换），
+            // 保证点击/拖动 seek/亮度音量/长按倍速与普通视频完全一致。
+            child: MouseInteractiveViewer(
+              scaleEnabled: !plPlayerController.controlsLock.value,
+              pointerSignalFallback: plPlayerController.enableScrollVolume
+                  ? _onPointerSignal
+                  : null,
+              onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
+              onPointerPanZoomEnd: _onPointerPanZoomEnd,
+              onPointerDown: _onPointerDown,
+              // MOD: 与上游 SDR 分支对齐——_onPointerDown 在桌面端把鼠标右键/
+              // 中键与触屏的全屏切换挂到 _pendingFullScreenToggle/
+              // _pendingTouchFullScreenToggle，由 onPointerUp/_onPointerCancel
+              // 消费；HDR 分支若不接，切全屏失效且 pending 残留。
+              // rotateEnabled 有意不接：PlatformView 不吃 Flutter 变换栈。
+              onPointerUp: _onPointerUp,
+              onPointerCancel: _onPointerCancel,
+              onPanStart: _onPanStart,
+              onPanUpdate: _onPanUpdate,
+              onPanEnd: _onPanEnd,
+              onScaleUpdate: _onScaleUpdate,
+              scaleGestureRecognizer: _scaleGestureRecognizer,
+              panEnabled: false,
+              minScale: 1,
+              maxScale: 1,
+              boundaryMargin: .zero,
+              panAxis: .aligned,
+              transformationController: _transformationController,
+              childKey: _videoKey,
+              child: RepaintBoundary(
+                key: _videoKey,
+                child: HdrExoPlayerView(
+                  key: ValueKey(exo),
+                  // creationParams 仅供 PlatformView 初次创建；实际播放参数由
+                  // onCreated → attachHdrEngine → controller.open 下发。
+                  creationParams: hdrExoCreationParams(
+                    videoUrl: plPlayerController.dataSource.videoSource,
+                    audioUrl: plPlayerController.dataSource.audioSource,
+                    frameRate: plPlayerController.hdrFrameRate,
+                  ),
+                  controller: exo,
+                  onCreated: (controller) {
+                    plPlayerController.attachHdrEngine(controller: controller);
+                  },
+                ),
+              ),
+            ),
+          );
+        }
+
         return Container(
           clipBehavior: .none,
           width: finalWidth,
@@ -2613,8 +2720,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                     );
                   },
                 ),
-              ),
-            ),
+              ),            ),
           ),
         );
       },

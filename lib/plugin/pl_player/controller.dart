@@ -19,6 +19,7 @@ import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/sponsor_block/block_mixin.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr_player/hdr_exo_player_controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/double_tap_type.dart';
@@ -36,6 +37,7 @@ import 'package:PiliPlus/services/live_pip_overlay_service.dart';
 import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart' show BiliCookieJar;
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/asset_utils.dart';
@@ -103,8 +105,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final RxInt seekPosition = RxInt(0);
   int get progress => isSeeking.value ? seekPosition.value : position.value;
 
-  int get positionInMilliseconds =>
-      videoPlayerController?.state.position.inMilliseconds ?? 0;
+  /// MOD: HDR 引擎激活时从 ExoPlayer 读取实时位置（弹幕/进度条/心跳数据源）。
+  int get positionInMilliseconds {
+    if (hdrEngineActive.value && hdrExoPositionMs > 0) {
+      return hdrExoPositionMs;
+    }
+    return videoPlayerController?.state.position.inMilliseconds ?? 0;
+  }
 
   final RxInt buffered = RxInt(0);
 
@@ -198,6 +205,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   late DataSource dataSource;
 
+  /// MOD: HDR 播放器专用音轨 URL（杜比 ec-3 在 ExoPlayer 无解码器时降级为标准音轨）
+  String? _hdrAudioUrl;
+
+  /// MOD: 当前视频内容帧率（fps，如 120）。选流时由 VideoDetailController 写入，
+  /// HDR 引擎据此向系统投票切换屏幕刷新率。
+  double? hdrFrameRate;
+
+  /// HDR 引擎激活前 mpv 的音量，退出 HDR 时恢复。
+  double? _mpvVolumeBeforeHdr;
+
+  /// 是否为了 HDR 完全 stop 了 mpv（退出 HDR 时需要重新 open 续播）。
+  bool _mpvStoppedForHdr = false;
+
   Timer? _timer;
 
   Box setting = GStorage.setting;
@@ -252,6 +272,28 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final RxBool flipY = false.obs;
 
   final RxBool isBuffering = true.obs;
+
+  /// HDR/DV 直通模式下 mpv 后处理（超分辨率、截图等）不可用
+  final RxBool hdrMode = false.obs;
+
+  // ── MOD: HDR ExoPlayer 引擎（PlatformView 嵌入，SurfaceView 直通） ──────
+  /// 当前 HDR ExoPlayer 引擎控制器（非 null 表示 HDR 引擎已激活）。
+  HdrExoPlayerController? hdrExoController;
+
+  /// HDR 引擎已激活（由 view 层在 PlatformView 创建成功后置 true）。
+  final RxBool hdrEngineActive = false.obs;
+
+  /// 上次 HDR 引擎同步到的播放位置（切换回 mpv 时续播用）。
+  int hdrExoPositionMs = 0;
+
+  /// DIAG: 事件限流日志用
+  int _lastHdrDiagPos = -1;
+
+  /// videoFit → 原生 resizeMode 同步订阅。
+  StreamSubscription? _hdrFitSub;
+
+  /// 是否已提示过 HDR 播放器（每个播放会话只提示一次）
+  bool _hdrPrompted = false;
 
   /// 全屏方向
   // ignore: unnecessary_getters_setters
@@ -1064,6 +1106,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Volume? volume,
     bool autoFullScreenFlag = false,
     int? rotate,
+    // MOD: HDR 播放器专用音轨（避开杜比 ec-3 等 ExoPlayer 无解码器的音轨）
+    String? hdrAudioUrl,
   }) async {
     try {
       _processing = true;
@@ -1104,7 +1148,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       this.width = width;
       this.height = height;
       this.dataSource = dataSource;
+      _hdrAudioUrl = hdrAudioUrl;
       _autoPlay = autoplay;
+      // MOD: 每个视频重置 HDR 提示标志（跨视频可再次自动切换）
+      _hdrPrompted = false;
+      hdrMode.value = false;
       // 初始化数据加载状态
       dataStatus.value = DataStatus.loading;
       // 初始化全屏方向
@@ -1122,6 +1170,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
       hideDesktopProgressPreview();
       cancelLongPressTimer();
+      // MOD: 切换数据源时退出 HDR 引擎（mpv 接管新视频）
+      if (hdrEngineActive.value) {
+        await detachHdrEngine(resumeMpv: false);
+      }
       if (_videoPlayerController != null &&
           _videoPlayerController!.state.playing) {
         await pause(notify: false);
@@ -1203,6 +1255,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
     }
     pp ??= _videoPlayerController!;
+    if (hdrMode.value) {
+      // MOD: HDR/DV 直通（mediacodec_embed）下 mpv 后处理（超分辨率）不可用
+      debugPrint('HDR pass-through: super resolution unavailable');
+      return;
+    }
     switch (type) {
       case SuperResolutionType.disable:
         return pp.command(const ['change-list', 'glsl-shaders', 'clr', '']);
@@ -1287,6 +1344,217 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final buffer = Pref.initBuffer(_playbackSpeed.value);
   late final liveBuffer = Pref.initLiveBuffer();
 
+  // ── MOD: HDR ExoPlayer 引擎生命周期 ─────────────────────────────────────
+
+  /// view 层监听：HDR 引擎需要被创建（检测到 HDR 或手动请求）。
+  VoidCallback? onHdrEngineRequested;
+
+  /// 供 view 层构建 PlatformView 创建参数用的 cookie/title。
+  String get hdrCookie {
+    try {
+      return Accounts.main.cookieJar
+          .toJson()
+          .entries
+          .map((i) => '${i.key}=${i.value}')
+          .join(';');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  String? get hdrTitle =>
+      _videoType == VideoType.pgc ? _epid?.toString() : bvid;
+
+  /// view 层创建 PlatformView 成功后调用：绑定控制器并开始播放。
+  /// [videoUrl]/[audioUrl] 缺省时使用当前 dataSource。
+  Future<void> attachHdrEngine({
+    required HdrExoPlayerController controller,
+    String? videoUrl,
+    String? audioUrl,
+  }) async {
+    hdrExoController = controller;
+    // DIAG: 版本标记（确认用户安装的构建）
+    // ignore: avoid_print
+    print('[HdrExo] attachHdrEngine v33 eac3DolbyFix');
+    final ds = dataSource;
+    final cookie = hdrCookie;
+
+
+    controller.onEvent = (event) {
+      // DIAG: 限流日志（每秒一条，确认事件到达与位置推进）
+      if (event.positionMs - _lastHdrDiagPos >= 1000 || _lastHdrDiagPos < 0) {
+        _lastHdrDiagPos = event.positionMs;
+        // ignore: avoid_print
+        print('[HdrExo] event pos=${event.positionMs} dur=${event.durationMs} ' +
+            'playing=${event.playing} buf=${event.buffering} ct=${event.colorTransfer}');
+      }
+      // 位置/时长/状态同步回现有 Rx（弹幕/进度条/心跳自动跟随）
+      if (event.durationMs > 0) {
+        updateDuration(Duration(milliseconds: event.durationMs));
+      }
+      hdrExoPositionMs = event.positionMs;
+
+      final posSec = event.positionMs ~/ 1000;
+      if (!isSeeking.value) {
+        if (posSec != position.value) {
+          position.value = posSec;
+          // MOD(2.1.5 适配): onPositionChange 已被上游移除，改走
+          // _updatePlaybackState 显式传 Exo 位置（mpv 已 stop，其 state.position 不可用）。
+          _updatePlaybackState(
+            position: Duration(milliseconds: event.positionMs),
+            debugLabel: 'hdrPosition',
+          );
+          makeHeartBeat(posSec);
+        }
+        // mpv 已暂停，stream.position 不再触发；弹幕等 position 监听者
+        // 必须由 Exo 事件驱动（否则 HDR 引擎下弹幕不推进）。
+        // DIAG-V6: 监听者数量
+        // ignore: avoid_print
+        print('[HdrExo] notify positionListeners n=${_positionListeners.length}');
+        for (final element in _positionListeners) {
+          element(Duration(milliseconds: event.positionMs));
+        }
+      }
+
+      isBuffering.value = event.buffering;
+      if (event.ended) {
+        playerStatus = .completed;
+      } else if (event.playing) {
+        playerStatus = .playing;
+      } else {
+        playerStatus = .paused;
+      }
+      if (event.error != null && kDebugMode) {
+        debugPrint('HDR Exo error: ${event.error}: ${event.errorMessage}');
+      }
+    };
+
+    try {
+      await controller.open(
+        videoUrl: videoUrl ?? ds.videoSource,
+        audioUrl: audioUrl ?? ds.audioSource,
+        referer: HttpString.baseUrl,
+        cookie: cookie,
+        userAgent: BrowserUa.pc,
+        title: _videoType == VideoType.pgc ? _epid?.toString() : bvid,
+        position: Duration(milliseconds: position.value * 1000),
+        speed: _playbackSpeed.value,
+        frameRate: hdrFrameRate,
+      );
+    } catch (e) {
+      // open 失败（如通道未就绪）：回退 mpv，避免黑屏卡住
+      // ignore: avoid_print
+      print('[HdrExo] open FAILED: $e');
+      hdrExoController = null;
+      await controller.dispose();
+      hdrEngineActive.value = false;
+      hdrMode.value = false;
+      try {
+        await _videoPlayerController?.play();
+      } catch (_) {}
+      final msg = '$e'.length > 120 ? '$e'.substring(0, 120) : '$e';
+      SmartDialog.showToast('HDR 引擎启动失败，已回退: $msg');
+      return;
+    }
+    // open 成功后暂停 mpv，并把 mpv 静音，彻底避免双音源。
+    // ignore: avoid_print
+    print('[HdrExo] open OK, pausing/muting mpv');
+    try {
+      final mpv = _videoPlayerController;
+      if (mpv != null) {
+        _mpvVolumeBeforeHdr = mpv.state.volume;
+        await mpv.pause();
+        // 完全 stop mpv，释放音频轨道/解码资源，避免隐藏播放影响音质。
+        await mpv.stop();
+        _mpvStoppedForHdr = true;
+      }
+      // 让出 mpv 的音频会话，避免 ExoPlayer 拿不到焦点而冻结。
+      audioSessionHandler?.setActive(false);
+    } catch (_) {}
+    // 把弹幕设置同步到原生覆盖层（大小/区域/透明度/描边）
+    try {
+      final opt = DanmakuOptions.get(notFullscreen: !isFullScreen.value);
+      await controller.setDanmakuConfig(
+        fontSizeScale: opt.fontSize / 15.0,
+        area: opt.area,
+        opacity: danmakuOpacity.value,
+        strokeWidth: opt.strokeWidth,
+      );
+    } catch (_) {}
+    // 初始同步视频适配模式（0=contain 1=zoom(crop)）
+    controller.setResizeMode(videoFit.value == .fill ? 1 : 0);
+    hdrEngineActive.value = true;
+    playerStatus = .playing;
+    // 后续 videoFit 变化同步到原生
+    _hdrFitSub ??= videoFit.listen((fit) {
+      hdrExoController?.setResizeMode(fit == .fill ? 1 : 0);
+    });
+  }
+
+  /// 退出 HDR 引擎：释放 Exo，恢复 mpv 续播（当前进度）。
+  Future<void> detachHdrEngine({bool resumeMpv = true}) async {
+    _hdrFitSub?.cancel();
+    _hdrFitSub = null;
+    final exo = hdrExoController;
+    hdrExoController = null;
+    hdrEngineActive.value = false;
+    if (exo != null) {
+      await exo.dispose();
+    }
+    // 无论是否立即恢复播放，都要还原 mpv 音量，避免后续 SDR 静音。
+    try {
+      final p = _videoPlayerController;
+      if (p != null && _mpvVolumeBeforeHdr != null) {
+        await p.setVolume(_mpvVolumeBeforeHdr!);
+        _mpvVolumeBeforeHdr = null;
+      }
+    } catch (_) {}
+    if (resumeMpv) {
+      try {
+        final p = _videoPlayerController;
+        if (p != null) {
+          final target = Duration(milliseconds: hdrExoPositionMs);
+          if (_mpvStoppedForHdr) {
+            _mpvStoppedForHdr = false;
+            // mpv 已被 stop，需要重新 open 当前媒体再续播。
+            await _createVideoController(dataSource, target, null, null);
+            if (_mpvVolumeBeforeHdr != null) {
+              await p.setVolume(_mpvVolumeBeforeHdr!);
+            }
+          } else {
+            if (target > Duration.zero) {
+              await p.seek(target);
+            }
+          }
+          await p.play();
+        }
+      } catch (_) {}
+    }
+  }
+
+  /// MOD: 判断是否为 HDR/DV 视频（直通模式下 mpv 后处理不可用的降级提示用）
+  ///
+  /// 只依据明确的 HDR 信号判断：
+  ///  - PQ/HLG gamma（HDR10 / HLG / Dolby Vision 通常都会带 PQ 或 HLG）
+  ///  - sigPeak > 1.0（mpv 标称的信号峰值，SDR 通常为 1.0）
+  ///
+  /// 不再使用“10bit + BT.2020”作为判定条件：很多 4K SDR 视频也是
+  /// BT.2020 10bit，但没有 PQ/HLG，不应该被误判成 HDR 并触发原生播放器，
+  /// 否则会把 SDR 视频强行按 HDR dataspace 输出，导致屏幕异常提亮。
+  static bool _isHDRVideo(VideoParams vp) {
+    final peak = vp.sigPeak;
+    if (peak != null && peak > 1.0) return true;
+    final gamma = vp.gamma?.toLowerCase();
+    if (gamma != null &&
+        (gamma.contains('pq') ||
+            gamma.contains('hlg') ||
+            gamma.contains('smpte2084') ||
+            gamma.contains('st2084'))) {
+      return true;
+    }
+    return false;
+  }
+
   // 配置播放器
   Future<void> _createVideoController(
     DataSource dataSource,
@@ -1294,6 +1562,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Volume? volume,
     int? rotate,
   ) async {
+    // 新开媒体后，mpv 不再处于“因 HDR stop”的状态。
+    _mpvStoppedForHdr = false;
     isBuffering.value = false;
     _heartDuration = 0;
     position.value = seekTo?.inSeconds ?? 0;
@@ -1514,6 +1784,24 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _updatePlaybackState();
         }
       }),
+      /// MOD: HDR/DV 检测 → 自动切换 ExoPlayer 引擎（PlatformView 嵌入）
+      stream.videoParams.listen((VideoParams vp) {
+        final hdr = _isHDRVideo(vp);
+        // DIAG: 检测诊断（release 也输出到 logcat，tag=flutter）
+        // ignore: avoid_print
+        print('[HdrExo] videoParams sigPeak=${vp.sigPeak} gamma=${vp.gamma} fmt=${vp.pixelformat} prim=${vp.primaries} hdr=$hdr hdrMode=${hdrMode.value} prompted=$_hdrPrompted live=$isLive passThrough=${Pref.hdrPassThrough}');
+        if (hdr && !hdrMode.value && !_hdrPrompted && !isLive &&
+            Pref.hdrPassThrough) {
+          _hdrPrompted = true;
+          hdrMode.value = true;
+          // ignore: avoid_print
+          print('[HdrExo] HDR detected -> request engine');
+          SmartDialog.showToast('检测到 HDR/DV，切换原生播放器');
+          // view 层监听此回调后创建 PlatformView 并 attachHdrEngine
+          onHdrEngineRequested?.call();
+        }
+        hdrMode.value = hdr;
+      }),
       if (kDebugMode)
         stream.log.listen(((PlayerLog log) {
           if (log.level == 'error' || log.level == 'fatal') {
@@ -1595,6 +1883,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 跳转至指定位置
   Future<void> seekTo(Duration position, {bool userInitiated = true}) async {
     if (_playerCount == 0) return;
+    // MOD: HDR ExoPlayer 引擎激活时直接转发原生 seek（2.2.1 新增 _playbackResume
+    // 状态机以 mpv 的 _nativePosition 为准，HDR 模式下 mpv 已暂停不可信；
+    // 与旧版一致，HDR seek 不参与续播/加载期排队逻辑）
+    if (hdrEngineActive.value) {
+      final exo = hdrExoController;
+      if (exo != null) {
+        _heartDuration = position.inSeconds;
+        danmakuController?.clear();
+        await exo.clearDanmaku();
+        await exo.seekTo(position);
+        hdrExoPositionMs = position.inMilliseconds;
+        this.position.value = position.inSeconds;
+      }
+      return;
+    }
     if (userInitiated) {
       if (_processing || _nativePosition == null ||
           _playbackResume?.hasUserTarget == true) {
@@ -1611,6 +1914,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   Future<void> _seekPlayer(Duration position) async {
     _heartDuration = position.inSeconds;
+
+    // MOD: HDR ExoPlayer 引擎激活时转发原生 seek（续播/内部续跳也走这里）
+    if (hdrEngineActive.value) {
+      final exo = hdrExoController;
+      if (exo != null) {
+        danmakuController?.clear();
+        await exo.clearDanmaku();
+        await exo.seekTo(position);
+        hdrExoPositionMs = position.inMilliseconds;
+        this.position.value = position.inSeconds;
+      }
+      return;
+    }
 
     danmakuController?.clear();
     try {
@@ -1657,6 +1973,26 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> setPlaybackSpeed(double speed) async {
     lastPlaybackSpeed = playbackSpeed;
 
+    // MOD: HDR ExoPlayer 引擎激活时转发原生 setSpeed
+    if (hdrEngineActive.value) {
+      await hdrExoController?.setSpeed(speed);
+      _playbackSpeed.value = speed;
+      if (danmakuController != null) {
+        try {
+          DanmakuOption currentOption = danmakuController!.option;
+          double defaultDuration = currentOption.duration * lastPlaybackSpeed;
+          double defaultStaticDuration =
+              currentOption.staticDuration * lastPlaybackSpeed;
+          DanmakuOption updatedOption = currentOption.copyWith(
+            duration: defaultDuration / speed,
+            staticDuration: defaultStaticDuration / speed,
+          );
+          danmakuController!.updateOption(updatedOption);
+        } catch (_) {}
+      }
+      return;
+    }
+
     if (speed == _videoPlayerController?.state.rate) return;
 
     await _videoPlayerController?.setRate(speed);
@@ -1677,6 +2013,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   // 还原默认速度
   double playSpeedDefault = Pref.playSpeedDefault;
   Future<void> setDefaultSpeed() async {
+    // MOD: HDR 引擎激活时转发 setSpeed
+    if (hdrEngineActive.value) {
+      await hdrExoController?.setSpeed(playSpeedDefault);
+      _playbackSpeed.value = playSpeedDefault;
+      return;
+    }
     await _videoPlayerController?.setRate(playSpeedDefault);
     _playbackSpeed.value = playSpeedDefault;
   }
@@ -1721,11 +2063,29 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       await seekTo(Duration.zero, userInitiated: userInitiated);
     }
 
+    // MOD: HDR ExoPlayer 引擎激活时转发原生 play
+    if (hdrEngineActive.value) {
+      await hdrExoController?.play();
+      playerStatus = PlayerStatus.playing;
+      audioSessionHandler?.setActive(true);
+      return;
+    }
+
     await _rawPlay();
   }
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
+    // MOD: HDR ExoPlayer 引擎激活时转发原生 pause
+    if (hdrEngineActive.value) {
+      await hdrExoController?.pause();
+      playerStatus = PlayerStatus.paused;
+      if (!isInterrupt) {
+        audioSessionHandler?.setActive(false);
+      }
+      return;
+    }
+
     await _videoPlayerController?.pause();
     playerStatus = .paused;
 
@@ -2090,7 +2450,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   bool get isCompleted =>
-      videoPlayerController!.state.completed ||
+      (hdrEngineActive.value
+          ? false
+          : videoPlayerController!.state.completed) ||
       durationInMilliseconds - positionInMilliseconds <= 50;
 
   void toggleDanmaku({bool showToast = false}) {
@@ -2111,6 +2473,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   // 双击播放、暂停
   Future<void> onDoubleTapCenter() async {
+    // MOD: HDR 引擎激活时基于 Exo 状态处理重播/播放暂停
+    if (hdrEngineActive.value) {
+      if (!isLive && isCompleted) {
+        await hdrExoController?.seekTo(Duration.zero);
+        await hdrExoController?.play();
+      } else {
+        if (playerStatus.isPlaying) {
+          await pause();
+        } else {
+          await play();
+        }
+      }
+      return;
+    }
     if (!isLive && isCompleted) {
       await seekTo(Duration.zero);
       await _rawPlay();
@@ -2133,11 +2509,21 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void onForward(Duration duration) {
-    onForwardBackward(videoPlayerController!.state.position + duration);
+    onForwardBackward(
+      (hdrEngineActive.value
+              ? Duration(milliseconds: hdrExoPositionMs)
+              : videoPlayerController!.state.position) +
+          duration,
+    );
   }
 
   void onBackward(Duration duration) {
-    onForwardBackward(videoPlayerController!.state.position - duration);
+    onForwardBackward(
+      (hdrEngineActive.value
+              ? Duration(milliseconds: hdrExoPositionMs)
+              : videoPlayerController!.state.position) -
+          duration,
+    );
   }
 
   void multiBackwardStart([_]) {
@@ -2155,9 +2541,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void onForwardBackward(Duration duration) {
-    seekTo(
-      duration.clamp(Duration.zero, videoPlayerController!.state.duration),
-    ).whenComplete(play);
+    // MOD: HDR 模式下使用原生时长；2.2.1 起 seekTo 改为 {userInitiated}
+    final target = duration.clamp(
+      Duration.zero,
+      hdrEngineActive.value
+          ? Duration(milliseconds: durationInMilliseconds)
+          : videoPlayerController!.state.duration,
+    );
+    seekTo(target).whenComplete(play);
   }
 
   void doubleTapFuc(DoubleTapType type) {
@@ -2815,7 +3206,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _positionListeners.clear();
     _statusListeners.clear();
     _stopWakeLockTimer();
-    WakelockPlus.disable();
+    // MOD: 释放 HDR ExoPlayer 引擎
+    hdrExoController?.dispose();
+    hdrExoController = null;
+    hdrEngineActive.value = false;
+    if (playerStatus.isPlaying) {
+      WakelockPlus.disable();
+    }
     if (kDebugMode) {
       debugPrint('dispose player');
     }
@@ -3040,6 +3437,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 保留本 fork 版本，删除上游的简单版避免命名冲突。
   int _screenshotState = 0;
   Future<void> takeScreenshot() async {
+    if (hdrMode.value) {
+      // MOD: HDR/DV 直通（mediacodec_embed）下 mpv 无法截图
+      SmartDialog.showToast('HDR 直通模式不支持截图');
+      return;
+    }
     if (_screenshotState > 0) return;
     _screenshotState = 1;
     SmartDialog.showToast('截图中');
