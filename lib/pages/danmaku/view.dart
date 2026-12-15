@@ -117,9 +117,15 @@ class _PlDanmakuState extends State<PlDanmaku> {
 
   @pragma('vm:notify-debugger-on-exception')
   void videoPositionListen(Duration position) {
+    // DIAG-V6: 弹幕链路诊断
+    // ignore: avoid_print
+    print('[HdrExo] dm pos=${position.inMilliseconds} ctrl=${_controller != null} ' +
+        'en=${playerController.enableShowDanmaku.value} show=${playerController.showDanmaku} ' +
+        'playing=${playerController.playerStatus.isPlaying}');
     if (_controller == null || !playerController.enableShowDanmaku.value) {
       return;
     }
+
 
     if (!playerController.showDanmaku && !widget.isPipMode) {
       return;
@@ -139,6 +145,31 @@ class _PlDanmakuState extends State<PlDanmaku> {
     List<DanmakuElem>? currentDanmakuList = _plDanmakuController
         .getCurrentDanmaku(currentPosition);
     if (currentDanmakuList != null) {
+      final hdrCtl = playerController.hdrExoController;
+      if (playerController.hdrEngineActive.value && hdrCtl != null) {
+        // HDR 引擎激活时，弹幕改由 PlatformView 内的原生覆盖层绘制，
+        // 避免 Flutter overlay surface 在视频区域内不渲染的问题。
+        final danmakuWeight = DanmakuOptions.danmakuWeight;
+        final opt = DanmakuOptions.get(
+          notFullscreen: widget.notFullscreen,
+          speed: playerController.playbackSpeed,
+        );
+        for (DanmakuElem e in currentDanmakuList) {
+          if (e.weight < danmakuWeight) continue;
+          // 高级弹幕（mode 7）先按普通文本转发，保证至少能看到。
+          hdrCtl.addDanmaku(
+            text: e.content,
+            color: e.color,
+            mode: e.mode,
+            fontSize: 15.0,
+            startPositionMs: currentPosition,
+            durationMs: opt.durationInMilliseconds.round(),
+            staticDurationMs: opt.staticDurationInMilliseconds.round(),
+          );
+        }
+        return;
+      }
+
       final blockColorful = DanmakuOptions.blockColorful;
       final danmakuWeight = DanmakuOptions.danmakuWeight;
       final filters = playerController.filters;

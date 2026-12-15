@@ -197,16 +197,7 @@ dependency_overrides:
     git:
       url: https://github.com/dongfengweixiao/flutter_clipboard.git
       ref: patch-1
-  flutter_inappwebview_android:
-    git:
-      url: https://github.com/bggRGjQaUbCoE/flutter_inappwebview.git
-      path: flutter_inappwebview_android
-      ref: v6.1.5
-  flutter_inappwebview_windows:
-    git:
-      url: https://github.com/bggRGjQaUbCoE/flutter_inappwebview.git
-      path: flutter_inappwebview_windows
-      ref: v6.1.5
+  # MOD: 作者 fork 的 inappwebview 编译失败，改用 pub 官方版（与 HDR 版一致）
   media_kit:
     git:
       url: https://github.com/Starfallan/media-kit.git

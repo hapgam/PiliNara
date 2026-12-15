@@ -97,6 +97,21 @@ kotlin {
     }
 }
 
+dependencies {
+    // MOD: native HDR/Dolby Vision playback (ExoPlayer direct-to-SurfaceView)
+    // media3 1.10.1 to match Just Player's verified ffmpeg extension combo
+    implementation("androidx.media3:media3-exoplayer:1.10.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.10.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.10.1")
+    implementation("androidx.media3:media3-datasource:1.10.1")
+    implementation("androidx.media3:media3-ui:1.10.1")
+    // MOD: FFmpeg software audio decode (Dolby Atmos E-AC3 etc.) -
+    // prebuilt AAR from Just Player (libs/lib-decoder-ffmpeg-release.aar)
+    implementation(fileTree("libs") { include("*.aar") })
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-ktx:1.9.3")
+}
+
 flutter {
     source = "../.."
 }

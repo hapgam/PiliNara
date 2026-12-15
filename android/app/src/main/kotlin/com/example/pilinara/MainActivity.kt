@@ -20,6 +20,16 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // MOD: HDR/Dolby Vision ExoPlayer as a Flutter PlatformView —
+        // SurfaceView direct-to-display HDR while danmaku/UI stay in Flutter.
+        flutterEngine
+            .platformViewsController
+            .registry
+            .registerViewFactory(
+                "piliplus/hdr_exo_player",
+                HdrPlayerPlatformViewFactory(flutterEngine.dartExecutor.binaryMessenger),
+            )
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

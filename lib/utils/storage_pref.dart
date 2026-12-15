@@ -1411,6 +1411,13 @@ abstract final class Pref {
   static bool get enableHA =>
       _setting.get(SettingBoxKey.enableHA, defaultValue: true);
 
+  /// MOD: HDR/DV 直通（SurfaceView + mediacodec_embed），Android 默认开启
+  static bool get hdrPassThrough =>
+      _setting.get(
+        SettingBoxKey.hdrPassThrough,
+        defaultValue: Platform.isAndroid,
+      );
+
   static Set<int> get danmakuBlockType => Set<int>.from(
     _setting.get(SettingBoxKey.danmakuBlockType, defaultValue: const <int>{}),
   );

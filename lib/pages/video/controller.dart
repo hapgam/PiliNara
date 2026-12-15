@@ -57,6 +57,8 @@ import 'package:PiliPlus/pages/video/post_panel/view.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/hdr_player/hdr_exo_player_controller.dart'
+    show parseHdrFrameRate;
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_layout.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
@@ -181,6 +183,9 @@ class VideoDetailController extends GetxController
   late VideoItem firstVideo;
   String? videoUrl;
   String? audioUrl;
+
+  /// MOD: HDR 播放器专用音轨（杜比 ec-3 降级为标准 AAC）
+  String? hdrAudioUrl;
   Duration? defaultST;
   PlaybackResume _playbackResume = PlaybackResume();
   Future<LoadingState<PlayInfoData>>? _playInfoFuture;
@@ -1009,6 +1014,8 @@ class VideoDetailController extends GetxController
 
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
     videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
+    // MOD: 把所选流的帧率传给 HDR 引擎（自动切屏幕刷新率）
+    plPlayerController.hdrFrameRate = parseHdrFrameRate(firstVideo.frameRate);
 
     /// 根据currentAudioQa 重新设置audioUrl
     if (currentAudioQa != null) {
@@ -1337,6 +1344,8 @@ class VideoDetailController extends GetxController
           }
 
           audioUrl = '';
+          // MOD: durl（FLV/MP4 兜底流）无帧率信息，清除可能残留的上一视频帧率
+          plPlayerController.hdrFrameRate = null;
 
           // 实际为FLV/MP4格式，但已被淘汰，这里仅做兜底处理
           final videoQuality = VideoQuality.fromFormat(
@@ -1402,6 +1411,8 @@ class VideoDetailController extends GetxController
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
       _setVideoHeight();
       videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
+      // MOD: 把所选流的帧率传给 HDR 引擎（自动切屏幕刷新率）
+      plPlayerController.hdrFrameRate = parseHdrFrameRate(firstVideo.frameRate);
 
       AudioItem? firstAudio;
       final audioList = dash.audio;
