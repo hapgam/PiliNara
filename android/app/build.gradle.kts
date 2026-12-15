@@ -28,7 +28,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.pilinara"
+        // MOD-MAJIA: gradle 属性 majia=true（写 android/gradle.properties）→
+        // 输出 ColorOS 帧率白名单包名 com.youku.phone，配合 testkey 可 adb 直接
+        // 覆盖 MT 快速签名装的旧马甲。属性每次构建现读，不受 daemon 复用影响
+        // （环境变量 MAJIA=1 方案实测失效：gradle daemon 不感知 env 变更）。
+        applicationId = if (project.hasProperty("majia")) "com.youku.phone" else "com.example.pilinara"
         minSdk = flutter.minSdkVersion
         targetSdk = 37
         versionCode = flutter.versionCode
