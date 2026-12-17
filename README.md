@@ -23,6 +23,36 @@
 
 <br/>
 
+> ### HDR / 杜比视界 增强 fork（hapgam/PiliNara）
+>
+> 本仓库是 [Starfallan/PiliNara](https://github.com/Starfallan/PiliNara) 的 HDR 播放增强分支，随上游 `main` 同步（当前基线 2.2.1 + #534）。
+> 在保留上游全部功能的基础上，新增 **HDR / 杜比视界原生直通播放**：检测到 HDR/DV 时暂停 mpv，改用原生 ExoPlayer（SurfaceView）输出真 HDR，弹幕与控制层仍由 Flutter 提供。
+> 本仓库的 [Releases](https://github.com/hapgam/PiliNara/releases) 同时作为 **App 内置更新源**。
+>
+> 原理、模块文件清单、构建方式与已知限制见 **[docs/HDR.md](docs/HDR.md)**。
+
+### 本 fork 新增功能
+
+- [x] **HDR / 杜比视界视频自动切换原生 ExoPlayer 直通播放**（`piliplus/hdr_exo_player` PlatformView → SurfaceView，真 HDR 输出）
+- [x] **原生弹幕覆盖层**：HDR 模式下弹幕由 Dart 转发给原生绘制；播放/暂停、seek、倍速、前后台切换同步转发
+- [x] **杜比 E-AC3 音轨兼容**：内置 FFmpeg 解码扩展，不支持的音轨自动降级为标准音轨
+- [x] **高帧率内容帧率匹配**：DASH `frameRate` → 原生 `Surface.setFrameRate`，仅 >60fps 生效并带 4 秒心跳重投
+- [x] **自建更新源**：更新检查/日志/下载链接均指向本 fork 的 Releases（`lib/http/api.dart`、`lib/common/constants.dart`）
+- [x] 设置项：「视频设置 → HDR/杜比视界播放器」（Android 默认开启），可随时关闭回退普通播放
+
+### HDR 模块布局（源码）
+
+| 模块 | 位置 |
+|---|---|
+| 原生 HDR 引擎（ExoPlayer/SurfaceView/弹幕/帧率） | `android/app/src/main/kotlin/com/example/pilinara/HdrPlayerPlatformView.kt` |
+| PlatformView 注册与布局 | `MainActivity.kt`、`android/app/src/main/res/layout/hdr_exo_player_view.xml` |
+| FFmpeg 音频解码扩展 / media3 依赖 | `android/app/libs/lib-decoder-ffmpeg-release.aar`、`android/app/build.gradle.kts` |
+| Dart 控制器 / PlatformView 包装 | `lib/plugin/pl_player/hdr_player/hdr_exo_player_controller.dart`、`hdr_exo_player_view.dart` |
+| HDR 检测、切换、控制转发 | `lib/plugin/pl_player/controller.dart`、`lib/pages/video/controller.dart` |
+| 弹幕转发 / 设置项 | `lib/pages/danmaku/view.dart`、`lib/pages/setting/models/video_settings.dart` |
+| 更新源（fork Releases） | `lib/http/api.dart`、`lib/common/constants.dart`、`lib/utils/update.dart` |
+| 完整说明 | [`docs/HDR.md`](docs/HDR.md) |
+
 ## 项目说明
 - 本项目PiliNara是基于[PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus)进行修改的,做了一些自用的改动.
 - 本仓库保留了PiliPlus的所有功能,并在此基础上进行了部分自用的优化和调整.支持导入PiliPlus的设置和数据，也应该支持了导出设置和数据到PiliPlus.
@@ -312,7 +342,8 @@ Fork特性：
 
 ## 下载
 
-可以从 [Releases](https://github.com/Starfallan/PiliNara/releases) 下载，或克隆仓库拉取代码后在本地编译。
+可以从本 fork 的 [Releases](https://github.com/hapgam/PiliNara/releases) 下载（同时即 App 内置更新源），或克隆仓库拉取代码后在本地编译。
+Android 包文件名带 `arm64-v8a` 字样，内置更新可自动识别并下载。
 
 ### Arch Linux
 
@@ -370,12 +401,12 @@ yay -S pilinara-bin
 <br/>
 
 
-## Star History
-
-<a href="https://www.star-history.com/?repos=starfallan%2Fpilinara&type=date&legend=bottom-right">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&legend=top-left" />
- </picture>
+## Star History
+
+<a href="https://www.star-history.com/?repos=starfallan%2Fpilinara&type=date&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=starfallan/pilinara&type=date&legend=top-left" />
+ </picture>
 </a>

@@ -1,6 +1,7 @@
 abstract final class Constants {
   static const appName = 'PiliNara';
-  static const sourceCodeUrl = 'https://github.com/Starfallan/PiliNara';
+  // HDR fork: 源码仓库/更新日志/下载兜底均指向本 fork
+  static const sourceCodeUrl = 'https://github.com/hapgam/PiliNara';
   static const upstreamCodeUrl = 'https://github.com/bggRGjQaUbCoE/PiliPlus';
     
 
