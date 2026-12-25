@@ -31,6 +31,12 @@
 > **音频提示**：HDR 直通下杜比全景声由 ExoPlayer/FFmpeg 解码，听感可能与哔哩哔哩官方 App 不一致；源码保留了可选 DLB 扩展接口 `DlbAudioHook`。
 > 本仓库的 [Releases](https://github.com/hapgam/PiliNara/releases) 同时作为 **App 内置更新源**。
 >
+> **每次 Release 同时发布两个 arm64 包**（版本/签名相同，仅包名不同）：
+> - **独立包（推荐）**：包名 `com.example.pilinara.hdr`（PiliNara 原包名 + `.hdr` 后缀），文件名 `..._hdr_standalone_arm64-v8a.apk`，可与优酷视频、原版 PiliNara 共存；
+> - **马甲包（兼容旧版）**：包名 `com.youku.phone`，文件名 `..._hdr_majia_arm64-v8a.apk`，沿用 ColorOS 帧率白名单包名，会与手机里已有的优酷视频冲突。
+>
+> 新版内置更新会按当前安装包自动选择对应资源；旧版马甲用户更新仍会拿到马甲包。
+>
 > 原理、模块文件清单、构建方式、DLB 接口与已知限制见 **[docs/HDR.md](docs/HDR.md)**。
 
 ### 本 fork 新增功能
@@ -39,7 +45,7 @@
 - [x] **原生弹幕覆盖层**：HDR 模式下弹幕由 Dart 转发给原生绘制；播放/暂停、seek、倍速、前后台切换同步转发
 - [x] **杜比 E-AC3 音轨兼容**：内置 FFmpeg 解码扩展；杜比全景声听感可能与官方不同，保留可选 `DlbAudioHook` 接口（发布版无实现）
 - [x] **高帧率内容帧率匹配**：DASH `frameRate` → 原生 `Surface.setFrameRate`，仅 >60fps 生效并带 4 秒心跳重投
-- [x] **自建更新源**：更新检查/日志/下载链接均指向本 fork 的 Releases（`lib/http/api.dart`、`lib/common/constants.dart`）
+- [x] **自建更新源**：更新检查/日志/下载链接均指向本 fork 的 Releases（`lib/http/api.dart`、`lib/common/constants.dart`），并可按当前安装包名选择马甲/独立渠道
 - [x] 设置项：「视频设置 → HDR/杜比视界播放器」（Android 默认开启），可随时关闭回退普通播放
 
 ### HDR 模块布局（源码）
@@ -54,6 +60,7 @@
 | HDR 检测、切换、控制转发 | `lib/plugin/pl_player/controller.dart`、`lib/pages/video/controller.dart` |
 | 弹幕转发 / 设置项 | `lib/pages/danmaku/view.dart`、`lib/pages/setting/models/video_settings.dart` |
 | 更新源（fork Releases） | `lib/http/api.dart`、`lib/common/constants.dart`、`lib/utils/update.dart` |
+| 双包构建/发版脚本 | `lib/scripts/build_hdr_release.ps1` |
 | 完整说明 | [`docs/HDR.md`](docs/HDR.md) |
 
 ## 项目说明

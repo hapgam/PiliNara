@@ -16,6 +16,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 abstract final class Update {
   // 检查更新
@@ -189,14 +190,55 @@ abstract final class Update {
       final AndroidDeviceInfo androidInfo =
           await DeviceInfoPlugin().androidInfo;
       final List<String> abis = androidInfo.supportedAbis;
+      String? packageName;
+      try {
+        packageName = (await PackageInfo.fromPlatform()).packageName;
+      } catch (_) {
+        // 获取失败时按旧逻辑（仅 ABI）匹配
+      }
+      // HDR fork: 每个 Release 同时提供 majia / standalone 两个 arm64 包，
+      // 文件名都带 ABI；按当前安装包的 applicationId 所属渠道筛选资源。
+      final bool isMajia = packageName == 'com.youku.phone' ||
+          (packageName?.startsWith('com.youku.phone.') ?? false);
+      final bool isStandalone = packageName == 'com.example.pilinara.hdr' ||
+          (packageName?.startsWith('com.example.pilinara.hdr.') ?? false);
+      final List searchable = packageName == null
+          ? assets
+          : isMajia
+              ? assets
+                  .where(
+                    (e) => !e['name']
+                        .toString()
+                        .toLowerCase()
+                        .contains('standalone'),
+                  )
+                  .toList()
+              : isStandalone
+                  ? assets
+                      .where(
+                        (e) => e['name']
+                            .toString()
+                            .toLowerCase()
+                            .contains('standalone'),
+                      )
+                      .toList()
+                  : assets
+                      .where(
+                        (e) => !e['name']
+                            .toString()
+                            .toLowerCase()
+                            .contains('majia'),
+                      )
+                      .toList();
+      if (searchable.isEmpty) return null;
       for (final String abi in abis) {
-        final asset = assets.firstWhereOrNull(
+        final asset = searchable.firstWhereOrNull(
           (e) => e['name'].toString().toLowerCase().contains(abi.toLowerCase()),
         );
         if (asset != null) return asset;
       }
       // fallback to universal if available
-      return assets.firstWhereOrNull(
+      return searchable.firstWhereOrNull(
         (e) => e['name'].toString().toLowerCase().contains('universal'),
       );
     }

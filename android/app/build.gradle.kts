@@ -32,7 +32,13 @@ android {
         // 输出 ColorOS 帧率白名单包名 com.youku.phone，配合 testkey 可 adb 直接
         // 覆盖 MT 快速签名装的旧马甲。属性每次构建现读，不受 daemon 复用影响
         // （环境变量 MAJIA=1 方案实测失效：gradle daemon 不感知 env 变更）。
-        applicationId = if (project.hasProperty("majia")) "com.youku.phone" else "com.example.pilinara"
+        // MOD-HDR-PKG: 独立包（-PhdrStandalone=1 / --android-project-arg hdrStandalone=1）→
+        // PiliNara 原包名 + .hdr，避免与手机已有优酷视频冲突；优先级高于 majia。
+        applicationId = when {
+            project.hasProperty("hdrStandalone") -> "com.example.pilinara.hdr"
+            project.hasProperty("majia") -> "com.youku.phone"
+            else -> "com.example.pilinara"
+        }
         minSdk = flutter.minSdkVersion
         targetSdk = 37
         versionCode = flutter.versionCode

@@ -34,12 +34,18 @@
 > **Audio note**: under HDR passthrough, Dolby Atmos is decoded by ExoPlayer/FFmpeg and may sound different from the official Bilibili app; an optional `DlbAudioHook` extension point is kept in the source.
 > The fork's [Releases](https://github.com/hapgam/PiliNara/releases) are also used as the **in-app update source**.
 >
+> **Every release ships two arm64 APKs** (same version and signature, only the application ID differs):
+> - **Standalone (recommended)**: `com.example.pilinara.hdr` (upstream package name + `.hdr` suffix), asset `..._hdr_standalone_arm64-v8a.apk`; installs alongside Youku and the original PiliNara;
+> - **Majia (legacy-compatible)**: `com.youku.phone`, asset `..._hdr_majia_arm64-v8a.apk`; keeps the ColorOS refresh-rate whitelist package name but conflicts with an existing Youku app.
+>
+> The built-in updater picks the asset for the installed package; legacy majia builds keep receiving the majia asset.
+>
 > See **[docs/HDR.md](docs/HDR.md)** for the module layout, build notes, DLB hook and known limitations.
 
 ## Download
 
 Download a build from this fork's [Releases](https://github.com/hapgam/PiliNara/releases) (also the in-app update source), or clone the repository and build it locally.
-Android APK asset names include `arm64-v8a` so the built-in updater can pick them automatically.
+Android APK asset names include the channel (`majia` / `standalone`) and `arm64-v8a` so the built-in updater can pick the matching package automatically.
 
 ### Third-Party Community Forks
 

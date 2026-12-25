@@ -9,7 +9,17 @@
     HTTP/2 与仅 http/1.1 节点的兼容（#3712）、第三方 CDN 换源修复、Flutter 3.50.2 / Java 21 升级等。
 - 发布分支：`hdr-release-222`，只含 HDR 功能、既有 `majia` 与自建更新源；DLB 只保留扩展接口，不含实现/二进制。
 - 同步策略：把 HDR 提交移植到最新 `origin/main`，再按需解决冲突。
-- 产物：仅 Android arm64 的 `com.youku.phone` 马甲包（`majia=true`，ColorOS 帧率白名单包名）。
+- 产物：**每次 Release 同时发布两个 Android arm64 包**，同一版本/构建号/签名，仅 applicationId 不同：
+  `com.youku.phone` 马甲包 + `com.example.pilinara.hdr` 独立包（PiliNara 原包名 `com.example.pilinara` 加 `.hdr` 后缀）。
+
+### 每次 Release 双包（Android arm64）
+
+| 渠道 | applicationId | 文件名（`<pili.name>` 形如 `2.2.2-<hash>`） | 说明 |
+|---|---|---|---|
+| 马甲包 `majia` | `com.youku.phone` | `PiliNara_<pili.name>_hdr_majia_arm64-v8a.apk` | 默认（`android/gradle.properties` 的 `majia=true`）；沿用 ColorOS 帧率白名单包名，**会与手机里已有的优酷视频冲突**（官方签名不同无法覆盖，需卸载其中一个） |
+| 独立包 `standalone` | `com.example.pilinara.hdr` | `PiliNara_<pili.name>_hdr_standalone_arm64-v8a.apk` | 构建加 `--android-project-arg hdrStandalone=1`（Gradle 属性 `hdrStandalone`，优先于 `majia`）；与原版 PiliNara、优酷视频均可共存，**推荐不希望影响已有优酷视频的用户使用** |
+
+两包使用同一 testkey 签名（同一 `android/key.properties`），仅包名不同；旧版马甲用户可直接更新 `_hdr_majia` 包，独立包用户后续由更新检查自动选 `_hdr_standalone`。
 
 ## 原理概览
 
@@ -56,7 +66,7 @@ PiliNara 默认用 media_kit（mpv）纹理渲染。HDR 视频在这条链路上
 | `android/app/src/main/kotlin/com/example/pilinara/MainActivity.kt` | 注册 `piliplus/hdr_exo_player` PlatformView 工厂 |
 | `android/app/src/main/res/layout/hdr_exo_player_view.xml` | PlatformView 布局 |
 | `android/app/libs/lib-decoder-ffmpeg-release.aar` | FFmpeg 音频解码扩展（杜比 E-AC3 等） |
-| `android/app/build.gradle.kts` | media3 1.10.1 依赖、AAR 引入、`majia` 包名开关 |
+| `android/app/build.gradle.kts` | media3 1.10.1 依赖、AAR 引入、`majia` / `hdrStandalone` 包名开关 |
 | `lib/plugin/pl_player/hdr_player/hdr_exo_player_controller.dart` | Dart 侧控制器：方法通道、`parseHdrFrameRate`、`init`/`open`/`seek`/`setSpeed`/`addDanmaku` 等 |
 | `lib/plugin/pl_player/hdr_player/hdr_exo_player_view.dart` | PlatformView 的 Flutter 包装（创建参数、回调） |
 | `lib/plugin/pl_player/controller.dart` | 判定 HDR 并请求引擎；把 `hdrFrameRate` 传原生；HDR 激活时把 seek/倍速/播放/暂停等转发原生；释放时清理 |
@@ -66,6 +76,8 @@ PiliNara 默认用 media_kit（mpv）纹理渲染。HDR 视频在这条链路上
 | `lib/utils/storage_pref.dart`、`lib/utils/storage_key.dart` | `hdrPassThrough` 设置存取（Android 默认 true） |
 | `lib/plugin/pl_player/utils/fullscreen.dart` | 自由度更高的全屏方向策略（当前 `const []`，交由系统默认） |
 | `lib/http/api.dart`、`lib/common/constants.dart` | 更新源与源码链接指向本 fork（见下） |
+| `lib/utils/update.dart` | 内置更新检查；按当前安装包所属渠道筛选 `majia` / `standalone` 资源后匹配 ABI |
+| `lib/scripts/build_hdr_release.ps1` | 一次生成 `pili_release.json` 并顺序构建、保存两个 arm64 APK（结束后恢复 `pubspec.yaml`） |
 | `docs/HDR.md` | 本文档 |
 
 ## 自建更新源
@@ -75,19 +87,26 @@ PiliNara 默认用 media_kit（mpv）纹理渲染。HDR 视频在这条链路上
 - 更新检查地址：`https://api.github.com/repos/hapgam/PiliNara/releases`
 - 源码/更新日志链接：`https://github.com/hapgam/PiliNara`
 - `lib/utils/update.dart` 逻辑：取 releases 列表 → 用 `created_at` 与 `BuildConfig.buildTime` 比较 →
-  弹窗 → 自动选择文件名包含设备 ABI（如 `arm64-v8a`）的 APK asset 下载。
+  弹窗 → 用 `package_info_plus` 读取当前包名：`com.youku.phone*` 只排除 `standalone` 资源（兼容旧版无渠道标记的
+  `..._hdr_arm64-v8a.apk`），`com.example.pilinara.hdr*` 只匹配含 `standalone` 的资源，未知渠道优先非 `majia`；
+  再按设备 ABI 选中资源下载。
 
-> ⚠️ **发版要求**：上传的 APK 文件名必须包含 ABI 字样（推荐 `PiliNara_<版本>_hdr_arm64-v8a.apk`），
-> 否则内置更新弹窗选不到自动下载资源；Release 请勿设为 prerelease（除非用户开启预发布更新）。
+> ⚠️ **发版要求（每次两个包）**：
+> 1. 文件名必须同时包含渠道标记与 ABI：马甲包 `PiliNara_<pili.name>_hdr_majia_arm64-v8a.apk`，
+>    独立包 `PiliNara_<pili.name>_hdr_standalone_arm64-v8a.apk`，且均以 `.apk` 结尾；
+> 2. **上传顺序：必须先传马甲包，再传独立包**。GitHub API 资源列表按上传先后返回，旧版 App（≤ `2.2.2-hdr-500`）
+>    只按 ABI 取第一个匹配资源，这样旧马甲用户的自动更新仍拿到 `com.youku.phone` 包；独立包从本版起才出现，
+>    其内置的新版更新逻辑会按包名选择；
+> 3. Release 请勿设为 prerelease（除非用户开启预发布更新）。
 
 发版步骤：
 
 ```powershell
-# 1) 生成版本信息（版本号/构建号 = 提交数/commit hash/构建时间；会临时改写 pubspec version）
-lib/scripts/build.ps1 android
-# 2) 构建（必须带 --dart-define-from-file，否则关于页只显示 SNAPSHOT、buildTime=0，更新比较会失效）
-flutter build apk --release --target-platform android-arm64 --dart-define-from-file=pili_release.json
-# 3) 上传 build/app/outputs/flutter-apk/app-release.apk 到本仓库 GitHub Releases
+# 1) 一键构建两个包（内部调用 build.ps1 android 生成 pili_release.json / 临时改写 pubspec version，
+#    必须带 --dart-define-from-file 否则关于页只显示 SNAPSHOT、buildTime=0；脚本结束恢复 pubspec）
+lib/scripts/build_hdr_release.ps1 -OutDir build/hdr-release
+# 2) 按脚本打印的顺序上传到本仓库 GitHub Releases：先 _hdr_majia_arm64-v8a.apk，后 _hdr_standalone_arm64-v8a.apk
+# 3) 上传后核对：两个 asset 都在、Release 非 prerelease、马甲包在资源列表第一位
 ```
 
 ## 构建说明（复现）
@@ -99,8 +118,10 @@ flutter build apk --release --target-platform android-arm64 --dart-define-from-f
   Windows 上 pub cache 在 `%LOCALAPPDATA%\Pub\Cache`（CI 脚本按 `~/.pub-cache` 写，需手工指定实际 `material_ui-1.13.0` 目录）。
 - `flutter pub get` 用默认 pub.dev 即可；直接用 `PUB_HOSTED_URL=pub.flutter-io.cn` 会改写 lock 里所有包的 url/版本。
   2.2.2 版 lock 相对上游只差 `flutter_inappwebview_android/windows` 两项（HDR fork 移除作者 git override，改用 pub 官方版，避免编译失败）。
-- 包名：`android/gradle.properties` 里的 `majia=true` → `com.youku.phone`；
-  去掉该属性则输出标准包名 `com.example.pilinara`。
+- 包名：
+  - 默认（`android/gradle.properties` 的 `majia=true`）→ `com.youku.phone`（马甲包）；
+  - 追加 `--android-project-arg hdrStandalone=1` → `com.example.pilinara.hdr`（独立包，优先于 `majia`）；
+  - 去掉 `majia` 且不加 `hdrStandalone` → 标准包名 `com.example.pilinara`。
 - `android/app/build.gradle.kts` 已带 `kotlin.incremental=false` 等 Windows 构建兼容配置。
 - libmpv jar 由 `media_kit_libs_android_video` 的 Gradle 任务按 sha256 下载（`20260906` 版本）；
   Gradle 首次配置会拉 `default-{arm64-v8a,armeabi-v7a,x86_64}.jar`，直连 GitHub 可能超时，可复用已有缓存或镜像。
