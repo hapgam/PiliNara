@@ -30,10 +30,10 @@ List<SettingsModel> get videoSettings => [
     setKey: SettingBoxKey.enableHA,
     defaultVal: true,
   ),
-  const SwitchModel(
-    title: 'HDR/杜比视界播放器',
-    subtitle: '检测到 HDR/DV 视频时提示使用原生 HDR 播放器（ExoPlayer）',
-    leading: Icon(Icons.hdr_enhanced_select_outlined),
+    const SwitchModel(
+      title: 'HDR/杜比视界播放器',
+      subtitle: '检测到 HDR/DV 视频时使用原生 HDR 播放器（ExoPlayer）；杜比全景声听感可能与官方不同',
+      leading: Icon(Icons.hdr_enhanced_select_outlined),
     setKey: SettingBoxKey.hdrPassThrough,
     defaultVal: true,
   ),

@@ -26,9 +26,20 @@
 
 <br/>
 
+> ### HDR / Dolby Vision fork (hapgam/PiliNara)
+>
+> This repository is an HDR-playback-enhanced fork of [Starfallan/PiliNara](https://github.com/Starfallan/PiliNara), synced with upstream `main` (base: **2.2.2**).
+> It keeps all upstream features and adds **native HDR / Dolby Vision passthrough playback**: on HDR/DV detection, mpv is paused and a native ExoPlayer PlatformView outputs to a SurfaceView; Flutter still provides danmaku, controls and the rest of the UI.
+> This release track carries only the HDR changes (plus the existing `majia` app-id switch and self-hosted update source); the private DLB pre-decode implementation used by the maintainer's personal build is not included.
+> **Audio note**: under HDR passthrough, Dolby Atmos is decoded by ExoPlayer/FFmpeg and may sound different from the official Bilibili app; an optional `DlbAudioHook` extension point is kept in the source.
+> The fork's [Releases](https://github.com/hapgam/PiliNara/releases) are also used as the **in-app update source**.
+>
+> See **[docs/HDR.md](docs/HDR.md)** for the module layout, build notes, DLB hook and known limitations.
+
 ## Download
 
-Download a build from [Releases](https://github.com/Starfallan/PiliNara/releases), or clone the repository and build it locally.
+Download a build from this fork's [Releases](https://github.com/hapgam/PiliNara/releases) (also the in-app update source), or clone the repository and build it locally.
+Android APK asset names include `arm64-v8a` so the built-in updater can pick them automatically.
 
 ### Third-Party Community Forks
 

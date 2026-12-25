@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.media.AudioManager
 import android.media.MediaFormat
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.TextPaint
@@ -345,6 +346,7 @@ class HdrPlayerPlatformView(
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private var dlbRequestSeq = 0
     private var positionTicker: Runnable? = null
     private var sink: EventChannel.EventSink? = null
 
@@ -885,6 +887,40 @@ class HdrPlayerPlatformView(
     private fun openPlayer(map: Map<String, Any?>) {
         val videoUrl = map["videoUrl"] as? String ?: return
         val audioUrl = map["audioUrl"] as? String
+        val seq = ++dlbRequestSeq
+        val preparer = DlbAudioHook.preparer
+        if (audioUrl == null || !audioUrl.startsWith("http") || preparer == null) {
+            if (preparer == null && audioUrl != null) {
+                // 发布版不带 DLB 实现：保留原始音轨，听感与官方 App 可能不同。
+                log("DLB: no preparer installed; ${DlbAudioHook.OFFICIAL_AUDIO_NOTE}")
+            }
+            openPlayerResolved(map, null)
+            return
+        }
+        log("DLB: optional preparer found; scheduling audio pre-decode for " + audioUrl.take(100))
+        Thread({
+            val wav = try {
+                preparer.prepare(DlbAudioHook.Request(videoUrl, audioUrl, context.cacheDir))
+            } catch (t: Throwable) {
+                log("DLB prepare exception: ${t.javaClass.simpleName}: ${t.message}")
+                null
+            }
+            handler.post {
+                if (seq != dlbRequestSeq) {
+                    log("DLB open result dropped (stale seq=$seq)")
+                    return@post
+                }
+                openPlayerResolved(
+                    map,
+                    wav?.takeIf { it.isFile }?.let { Uri.fromFile(it) },
+                )
+            }
+        }, "dlb-hook-$seq").start()
+    }
+
+    private fun openPlayerResolved(map: Map<String, Any?>, localAudioUri: Uri?) {
+        val videoUrl = map["videoUrl"] as? String ?: return
+        val audioUrl = map["audioUrl"] as? String
         val referer = map["referer"] as? String
         val cookie = map["cookie"] as? String
         val ua = map["userAgent"] as? String
@@ -893,6 +929,7 @@ class HdrPlayerPlatformView(
         val speed = (map["speed"] as? Float) ?: 1.0f
         // MOD: 内容帧率（fps）——对所有帧率精确投票匹配刷新率
         contentFrameRate = (map["frameRate"] as? Float) ?: 0f
+        log("openPlayerResolved localAudio=" + (localAudioUri?.toString() ?: "none"))
 
         // Same data path HdrPlayerActivity validated:
         // DASH video+audio aligned via MergingMediaSource, Referer/Cookie
@@ -927,7 +964,9 @@ class HdrPlayerPlatformView(
         val mediaSourceFactory =
             DefaultMediaSourceFactory(DefaultDataSource.Factory(context, dataSourceFactory))
         val source = if (audioUrl != null) {
-            val audioItem = MediaItem.Builder().setUri(audioUrl).build()
+            val audioItem = MediaItem.Builder()
+                .setUri(localAudioUri ?: Uri.parse(audioUrl))
+                .build()
             MergingMediaSource(
                 true,
                 true,
@@ -940,7 +979,10 @@ class HdrPlayerPlatformView(
 
         val renderersFactory = HdrRenderersFactory(context)
             .setEnableDecoderFallback(true)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setExtensionRendererMode(
+                if (localAudioUri != null) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            )
             .setMediaCodecSelector(mediaCodecSelector)
 
         val builder = ExoPlayer.Builder(context, renderersFactory)
@@ -1088,6 +1130,7 @@ class HdrPlayerPlatformView(
 
     override fun dispose() {
         log("dispose viewId=$viewId")
+        dlbRequestSeq++
         stopPositionTicker()
         handler.removeCallbacks(fpsVoteAfterSeek)
         resetWindowHdrMode()
